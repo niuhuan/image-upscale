@@ -1,0 +1,71 @@
+[package]
+name = "image-upscale"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["niuhuan"]
+license = "MIT"
+description = "Pure-Rust CPU image upscalers for comics/manga: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN"
+repository = "https://github.com/niuhuan/image-upscale"
+homepage = "https://github.com/niuhuan/image-upscale"
+documentation = "https://docs.rs/image-upscale"
+readme = "README.md"
+keywords = ["upscale", "super-resolution", "anime4k", "fsr", "manga"]
+categories = ["multimedia::images", "graphics"]
+include = [
+    "src/**",
+    "examples/**",
+    "tests/**",
+    "models/*.bin",
+    "models/src/*.glsl",
+    "models/src/*LICENSE*",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "Cargo.toml",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["all", "rayon"]
+all = [
+    "nearest", "bilinear", "bicubic", "lanczos", "area",
+    "cas", "rcas", "fsr1", "nis",
+    "anime4k", "acnet", "artcnn",
+]
+nearest = []
+bilinear = []
+bicubic = []
+lanczos = []
+area = []
+cas = []
+rcas = []
+fsr1 = ["rcas"]
+nis = []
+anime4k = []
+acnet = []
+artcnn = []
+rayon = ["dep:rayon"]
+
+[dependencies]
+rayon = { version = "1", optional = true }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[profile.dev]
+opt-level = 2
+
+[[example]]
+name = "demo"
+required-features = ["all"]
+
+[[test]]
+name = "smoke"
+required-features = ["all"]

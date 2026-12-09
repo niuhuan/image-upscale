@@ -1,0 +1,264 @@
+//! Pure-Rust CPU image upscalers aimed at comics and manga.
+//!
+//! Every algorithm sits behind its own Cargo feature so mobile builds can drop
+//! the ones they do not need. No platform-specific code is used, so the crate
+//! builds unchanged for Android, iOS and macOS.
+//!
+//! ```no_run
+//! use image_upscale::{Image, Method, upscale};
+//! # let rgba = vec![255u8; 4 * 4 * 4];
+//! let src = Image::new(4, 4, rgba).unwrap();
+//! let out = upscale(&src, 8, 8, Method::Lanczos3).unwrap();
+//! assert_eq!((out.width(), out.height()), (8, 8));
+//! ```
+
+// Shared helpers are partly unused when only a subset of algorithms is enabled.
+#![cfg_attr(not(feature = "all"), allow(dead_code, unreachable_patterns))]
+// Ported shader code keeps the upstream function signatures and per-channel index loops.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+
+mod par;
+mod plane;
+mod resample;
+mod tile;
+
+#[cfg(feature = "acnet")]
+mod acnet;
+#[cfg(feature = "anime4k")]
+mod anime4k;
+#[cfg(feature = "artcnn")]
+mod artcnn;
+#[cfg(feature = "cas")]
+mod cas;
+#[cfg(feature = "fsr1")]
+mod fsr1;
+#[cfg(any(feature = "acnet", feature = "artcnn"))]
+mod luma;
+#[cfg(any(feature = "anime4k", feature = "acnet"))]
+mod mpvhook;
+#[cfg(feature = "nis")]
+mod nis;
+#[cfg(feature = "rcas")]
+mod rcas;
+
+#[cfg(feature = "anime4k")]
+pub use anime4k::Anime4kModel;
+#[cfg(feature = "artcnn")]
+pub use artcnn::ArtCnnModel;
+
+use plane::{Plane, Rgba};
+#[allow(unused_imports)]
+use resample::{Filter, fit, resize};
+
+/// Straight-alpha RGBA8 image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+}
+
+impl Image {
+    pub fn new(width: usize, height: usize, rgba: Vec<u8>) -> Result<Self, Error> {
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidSize);
+        }
+        if rgba.len() != width * height * 4 {
+            return Err(Error::InvalidBuffer {
+                expected: width * height * 4,
+                actual: rgba.len(),
+            });
+        }
+        Ok(Self {
+            width,
+            height,
+            data: rgba,
+        })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn as_rgba(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn into_rgba(self) -> Vec<u8> {
+        self.data
+    }
+
+    fn to_plane(&self) -> Plane<Rgba> {
+        let data = self
+            .data
+            .chunks_exact(4)
+            .map(|p| {
+                [
+                    p[0] as f32 / 255.0,
+                    p[1] as f32 / 255.0,
+                    p[2] as f32 / 255.0,
+                    p[3] as f32 / 255.0,
+                ]
+            })
+            .collect();
+        Plane {
+            w: self.width,
+            h: self.height,
+            data,
+        }
+    }
+
+    fn from_plane(p: &Plane<Rgba>) -> Self {
+        let data = p
+            .data
+            .iter()
+            .flat_map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
+            .collect();
+        Self {
+            width: p.w,
+            height: p.h,
+            data,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidSize,
+    InvalidBuffer { expected: usize, actual: usize },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::InvalidSize => write!(f, "image dimensions must be non-zero"),
+            Error::InvalidBuffer { expected, actual } => {
+                write!(f, "RGBA buffer has {actual} bytes, expected {expected}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Scaling algorithm. Variants exist only when their feature is enabled.
+///
+/// Fixed-ratio networks (Anime4K, ACNet, ArtCNN) are applied in 2x steps until
+/// the target is covered, then fitted to the exact size (area when shrinking,
+/// Lanczos3 when growing). Any method falls back to area when the target is
+/// smaller than the source on both axes.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Method {
+    #[cfg(feature = "nearest")]
+    Nearest,
+    #[cfg(feature = "bilinear")]
+    Bilinear,
+    /// Catmull-Rom.
+    #[cfg(feature = "bicubic")]
+    Bicubic,
+    #[cfg(feature = "lanczos")]
+    Lanczos3,
+    /// Pixel-area averaging; best for shrinking.
+    #[cfg(feature = "area")]
+    Area,
+    /// Lanczos3 to size, then AMD CAS. `sharpness` 0..=1.
+    #[cfg(feature = "cas")]
+    Cas { sharpness: f32 },
+    /// Lanczos3 to size, then AMD FSR1 RCAS. `stops` 0 = strongest (FSR default 0.2).
+    #[cfg(feature = "rcas")]
+    Rcas { stops: f32 },
+    /// AMD FSR1: EASU upscale followed by RCAS. `stops` as in [`Method::Rcas`].
+    #[cfg(feature = "fsr1")]
+    Fsr1 { stops: f32 },
+    /// NVIDIA Image Scaling. `sharpness` 0..=1 (default 0.5). Steps of at most 2x.
+    #[cfg(feature = "nis")]
+    Nis { sharpness: f32 },
+    #[cfg(feature = "anime4k")]
+    Anime4k(Anime4kModel),
+    /// ACNet F8B4 on luma.
+    #[cfg(feature = "acnet")]
+    Acnet,
+    /// ArtCNN C-series on luma.
+    #[cfg(feature = "artcnn")]
+    ArtCnn(ArtCnnModel),
+}
+
+#[allow(dead_code)]
+fn repeat_2x(
+    mut cur: Plane<Rgba>,
+    w: usize,
+    h: usize,
+    step: impl Fn(&Plane<Rgba>, bool) -> Plane<Rgba>,
+) -> Plane<Rgba> {
+    let mut first = true;
+    while cur.w < w || cur.h < h {
+        cur = step(&cur, first);
+        first = false;
+    }
+    fit(cur, w, h)
+}
+
+/// Resizes `src` to exactly `width` x `height` with `method`.
+pub fn upscale(src: &Image, width: usize, height: usize, method: Method) -> Result<Image, Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::InvalidSize);
+    }
+    let p = src.to_plane();
+    let shrinking = width <= p.w && height <= p.h && (width, height) != (p.w, p.h);
+    let out = match method {
+        #[cfg(feature = "nearest")]
+        Method::Nearest => resize(&p, width, height, Filter::Nearest),
+        #[cfg(feature = "bilinear")]
+        Method::Bilinear => resize(&p, width, height, Filter::Triangle),
+        #[cfg(feature = "bicubic")]
+        Method::Bicubic => resize(&p, width, height, Filter::Bicubic),
+        #[cfg(feature = "lanczos")]
+        Method::Lanczos3 => resize(&p, width, height, Filter::Lanczos3),
+        #[cfg(feature = "area")]
+        Method::Area => resize(&p, width, height, Filter::Area),
+        _ if shrinking => resize(&p, width, height, Filter::Area),
+        #[cfg(feature = "cas")]
+        Method::Cas { sharpness } => {
+            cas::cas(&resize(&p, width, height, Filter::Lanczos3), sharpness)
+        }
+        #[cfg(feature = "rcas")]
+        Method::Rcas { stops } => {
+            rcas::rcas(&resize(&p, width, height, Filter::Lanczos3), stops, false)
+        }
+        #[cfg(feature = "fsr1")]
+        Method::Fsr1 { stops } => {
+            let up = if width >= p.w && height >= p.h {
+                fsr1::easu(&p, width, height)
+            } else {
+                resize(&p, width, height, Filter::Lanczos3)
+            };
+            rcas::rcas(&up, stops, false)
+        }
+        #[cfg(feature = "nis")]
+        Method::Nis { sharpness } => {
+            let mut cur = p;
+            while cur.w < width || cur.h < height {
+                let w = width.min(cur.w * 2).max(cur.w);
+                let h = height.min(cur.h * 2).max(cur.h);
+                cur = nis::nis(&cur, w, h, sharpness);
+            }
+            fit(cur, width, height)
+        }
+        #[cfg(feature = "anime4k")]
+        Method::Anime4k(model) => repeat_2x(p, width, height, |c, first| {
+            anime4k::upscale_2x(c, model, first)
+        }),
+        #[cfg(feature = "acnet")]
+        Method::Acnet => repeat_2x(p, width, height, |c, _| acnet::upscale_2x(c)),
+        #[cfg(feature = "artcnn")]
+        Method::ArtCnn(model) => repeat_2x(p, width, height, |c, _| artcnn::upscale_2x(c, model)),
+        #[allow(unreachable_patterns)]
+        _ => resize(&p, width, height, Filter::Lanczos3),
+    };
+    Ok(Image::from_plane(&out))
+}
