@@ -7,7 +7,6 @@ authors.workspace = true
 license = "GPL-3.0-only"
 description = "GPL-3.0 upscalers for image-upscale: a pure-Rust port of Zenju's xBRZ"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/image-upscale-gpl"
 readme = "README.md"
 keywords = ["upscale", "xbrz", "pixel-art", "scaler"]

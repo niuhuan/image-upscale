@@ -9,7 +9,6 @@ edition = "2024"
 rust-version = "1.85"
 authors = ["niuhuan"]
 repository = "https://github.com/niuhuan/image-upscale"
-homepage = "https://github.com/niuhuan/image-upscale"
 
 [workspace.dependencies]
 image-upscale-lgpl = { version = "0.1.0", path = "crates/image-upscale-lgpl" }
@@ -24,7 +23,6 @@ authors.workspace = true
 license = "MIT"
 description = "Pure-Rust CPU image upscalers for comics/manga: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN; optional LGPL/GPL algorithms behind explicit features"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/image-upscale"
 readme = "README.md"
 keywords = ["upscale", "super-resolution", "anime4k", "fsr", "manga"]

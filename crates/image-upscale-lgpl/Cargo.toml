@@ -7,7 +7,6 @@ authors.workspace = true
 license = "LGPL-3.0-or-later"
 description = "LGPL-3.0 upscalers for image-upscale: CPU ports of CuNNy and RAVU-lite"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/image-upscale-lgpl"
 readme = "README.md"
 keywords = ["upscale", "cunny", "ravu", "super-resolution", "anime"]
