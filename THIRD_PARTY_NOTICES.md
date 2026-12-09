@@ -12,6 +12,12 @@ for the embedded files are shipped in `models/src/`.
 | [AMD FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS) | `ffx_cas.h` ported to Rust (`cas`) | (c) 2017-2019 Advanced Micro Devices, Inc. | MIT (below) |
 | [AMD FidelityFX FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | `ffx_fsr1.h` EASU/RCAS ported to Rust (`fsr1`, `rcas`) | (c) 2021 Advanced Micro Devices, Inc. | MIT (below) |
 
+Copyleft algorithms (CuNNy, RAVU, xBRZ) are **not** part of this crate. They
+are only pulled in through the optional `lgpl` / `gpl` features, from the
+separately licensed crates `image-upscale-lgpl` (LGPL-3.0-or-later) and
+`image-upscale-gpl` (GPL-3.0-only); their notices are in
+`crates/*/NOTICE.md`.
+
 ## AMD FidelityFX (CAS, FSR 1)
 
 ```text

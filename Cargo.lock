@@ -119,8 +119,18 @@ name = "image-upscale"
 version = "0.1.0"
 dependencies = [
  "image",
+ "image-upscale-gpl",
+ "image-upscale-lgpl",
  "rayon",
 ]
+
+[[package]]
+name = "image-upscale-gpl"
+version = "0.1.0"
+
+[[package]]
+name = "image-upscale-lgpl"
+version = "0.1.0"
 
 [[package]]
 name = "image-webp"

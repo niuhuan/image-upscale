@@ -1,6 +1,31 @@
 use image_upscale::{Anime4kModel, ArtCnnModel, Image, Method, upscale};
 
+fn copyleft_methods() -> Vec<Method> {
+    #[allow(unused_mut)]
+    let mut v = Vec::new();
+    #[cfg(all(feature = "lgpl", feature = "cunny"))]
+    v.extend([
+        Method::Cunny(image_upscale::CunnyModel::VeryFastSoft),
+        Method::Cunny(image_upscale::CunnyModel::FastSoft),
+        Method::Cunny(image_upscale::CunnyModel::FastDs),
+    ]);
+    #[cfg(all(feature = "lgpl", feature = "ravu"))]
+    v.extend([
+        Method::Ravu(image_upscale::RavuModel::LiteR3),
+        Method::Ravu(image_upscale::RavuModel::LiteArR3),
+    ]);
+    #[cfg(all(feature = "gpl", feature = "xbrz"))]
+    v.push(Method::Xbrz);
+    v
+}
+
 fn all_methods() -> Vec<Method> {
+    let mut v = mit_methods();
+    v.extend(copyleft_methods());
+    v
+}
+
+fn mit_methods() -> Vec<Method> {
     vec![
         Method::Nearest,
         Method::Bilinear,
@@ -62,11 +87,13 @@ fn flat_grey_stays_flat() {
 fn tiling_has_no_seams() {
     let big = pattern(400, 9);
     let small = pattern(120, 9);
-    for m in [
+    let mut methods = vec![
         Method::Anime4k(Anime4kModel::UpscaleM),
         Method::Acnet,
         Method::ArtCnn(ArtCnnModel::C4F16),
-    ] {
+    ];
+    methods.extend(copyleft_methods());
+    for m in methods {
         let a = upscale(&big, 800, 18, m).unwrap();
         let b = upscale(&small, 240, 18, m).unwrap();
         // Columns well inside both images and away from the right border of `small` must agree.

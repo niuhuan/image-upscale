@@ -40,6 +40,39 @@ with `default-features = false, features = ["anime4k", "rayon"]`.
 Fixed 2x networks repeat until the target is covered and are then fitted to
 the exact size. Networks run in tiles, so memory stays bounded on phones.
 
+### Copyleft algorithms (opt-in)
+
+LGPL/GPL algorithms live in separately licensed workspace crates and are
+**never** part of `default` or `all`. An algorithm feature only compiles
+together with its licence gate; the `*-full` features enable the gate and every
+algorithm under it.
+
+| Feature | `Method` | Crate / licence |
+|---|---|---|
+| `lgpl` + `cunny` | `Cunny(VeryFastSoft \| FastSoft \| FastDs)` | [`image-upscale-lgpl`](crates/image-upscale-lgpl), LGPL-3.0-or-later |
+| `lgpl` + `ravu` | `Ravu(LiteR3 \| LiteArR3)` | [`image-upscale-lgpl`](crates/image-upscale-lgpl), LGPL-3.0-or-later |
+| `gpl` + `xbrz` | `Xbrz` | [`image-upscale-gpl`](crates/image-upscale-gpl), GPL-3.0-only |
+| `lgpl-full` | all LGPL methods | = `lgpl` + `cunny` + `ravu` |
+| `gpl-full` | all LGPL and GPL methods | = `gpl` + `xbrz` + `lgpl-full` |
+
+```toml
+image-upscale = { version = "0.1", features = ["lgpl", "ravu"] }
+```
+
+Enabling `cunny` without `lgpl` (or `xbrz` without `gpl`) is a compile error,
+so copyleft code cannot slip in by accident. `image-upscale` itself stays MIT;
+the obligations come with the dependency you opt into:
+
+- **LGPL** (`lgpl`): when distributing, recipients must be able to relink your
+  application with a modified `image-upscale-lgpl`. Rust links statically, so
+  ship your object files and build instructions, or your source.
+- **GPL** (`gpl`): the whole distributed binary must be GPL-3.0 compatible and
+  come with its complete source.
+
+CuNNy and RAVU work on luma (chroma is upscaled bilinearly). The CuNNy *fast*
+variants sharpen harder than *veryfast* and score lower on round-trip PSNR.
+xBRZ is a rule-based pixel-art scaler (2x–6x per step).
+
 ## Quality and speed
 
 Round trip on manga pages: shrink 1984x2806 to 1/2 with `Area`, upscale back, then
@@ -58,5 +91,10 @@ Run your own comparison with
 
 ## Licence
 
-MIT. Ported and embedded third-party work (all MIT) is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+`image-upscale` is MIT. Ported and embedded third-party work in this crate (all
+MIT) is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The optional workspace crates carry their own licences:
+[`image-upscale-lgpl`](crates/image-upscale-lgpl) is LGPL-3.0-or-later and
+[`image-upscale-gpl`](crates/image-upscale-gpl) is GPL-3.0-only. See their
+`NOTICE.md` files.

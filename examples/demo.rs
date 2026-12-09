@@ -12,6 +12,40 @@ use std::time::Instant;
 use image_upscale::{Anime4kModel, ArtCnnModel, Image, Method, upscale};
 
 fn methods() -> Vec<(&'static str, Method)> {
+    #[allow(unused_mut)]
+    let mut v = mit_methods();
+    #[cfg(all(feature = "lgpl", feature = "cunny"))]
+    v.extend([
+        (
+            "cunny_veryfast_soft",
+            Method::Cunny(image_upscale::CunnyModel::VeryFastSoft),
+        ),
+        (
+            "cunny_fast_soft",
+            Method::Cunny(image_upscale::CunnyModel::FastSoft),
+        ),
+        (
+            "cunny_fast_ds",
+            Method::Cunny(image_upscale::CunnyModel::FastDs),
+        ),
+    ]);
+    #[cfg(all(feature = "lgpl", feature = "ravu"))]
+    v.extend([
+        (
+            "ravu_lite_r3",
+            Method::Ravu(image_upscale::RavuModel::LiteR3),
+        ),
+        (
+            "ravu_lite_ar_r3",
+            Method::Ravu(image_upscale::RavuModel::LiteArR3),
+        ),
+    ]);
+    #[cfg(all(feature = "gpl", feature = "xbrz"))]
+    v.push(("xbrz", Method::Xbrz));
+    v
+}
+
+fn mit_methods() -> Vec<(&'static str, Method)> {
     vec![
         ("nearest", Method::Nearest),
         ("bilinear", Method::Bilinear),

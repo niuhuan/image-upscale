@@ -17,6 +17,13 @@
 // Ported shader code keeps the upstream function signatures and per-channel index loops.
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 
+#[cfg(all(feature = "cunny", not(feature = "lgpl")))]
+compile_error!("feature `cunny` is LGPL-3.0 licensed: enable `lgpl` as well (or use `lgpl-full`)");
+#[cfg(all(feature = "ravu", not(feature = "lgpl")))]
+compile_error!("feature `ravu` is LGPL-3.0 licensed: enable `lgpl` as well (or use `lgpl-full`)");
+#[cfg(all(feature = "xbrz", not(feature = "gpl")))]
+compile_error!("feature `xbrz` is GPL-3.0 licensed: enable `gpl` as well (or use `gpl-full`)");
+
 mod par;
 mod plane;
 mod resample;
@@ -30,21 +37,35 @@ mod anime4k;
 mod artcnn;
 #[cfg(feature = "cas")]
 mod cas;
+#[cfg(all(feature = "cunny", feature = "lgpl"))]
+mod cunny;
 #[cfg(feature = "fsr1")]
 mod fsr1;
-#[cfg(any(feature = "acnet", feature = "artcnn"))]
+#[cfg(any(
+    feature = "acnet",
+    feature = "artcnn",
+    all(feature = "lgpl", any(feature = "cunny", feature = "ravu"))
+))]
 mod luma;
 #[cfg(any(feature = "anime4k", feature = "acnet"))]
 mod mpvhook;
 #[cfg(feature = "nis")]
 mod nis;
+#[cfg(all(feature = "ravu", feature = "lgpl"))]
+mod ravu;
 #[cfg(feature = "rcas")]
 mod rcas;
+#[cfg(all(feature = "xbrz", feature = "gpl"))]
+mod xbrz;
 
 #[cfg(feature = "anime4k")]
 pub use anime4k::Anime4kModel;
 #[cfg(feature = "artcnn")]
 pub use artcnn::ArtCnnModel;
+#[cfg(all(feature = "cunny", feature = "lgpl"))]
+pub use image_upscale_lgpl::CunnyModel;
+#[cfg(all(feature = "ravu", feature = "lgpl"))]
+pub use image_upscale_lgpl::RavuModel;
 
 use plane::{Plane, Rgba};
 #[allow(unused_imports)]
@@ -186,6 +207,16 @@ pub enum Method {
     /// ArtCNN C-series on luma.
     #[cfg(feature = "artcnn")]
     ArtCnn(ArtCnnModel),
+    /// CuNNy on luma. **LGPL-3.0**: needs features `lgpl` + `cunny`.
+    #[cfg(all(feature = "cunny", feature = "lgpl"))]
+    Cunny(CunnyModel),
+    /// RAVU-lite r3 on luma. **LGPL-3.0**: needs features `lgpl` + `ravu`.
+    #[cfg(all(feature = "ravu", feature = "lgpl"))]
+    Ravu(RavuModel),
+    /// xBRZ (2x..6x per step) for pixel art and flat line art.
+    /// **GPL-3.0**: needs features `gpl` + `xbrz`.
+    #[cfg(all(feature = "xbrz", feature = "gpl"))]
+    Xbrz,
 }
 
 #[allow(dead_code)]
@@ -257,6 +288,12 @@ pub fn upscale(src: &Image, width: usize, height: usize, method: Method) -> Resu
         Method::Acnet => repeat_2x(p, width, height, |c, _| acnet::upscale_2x(c)),
         #[cfg(feature = "artcnn")]
         Method::ArtCnn(model) => repeat_2x(p, width, height, |c, _| artcnn::upscale_2x(c, model)),
+        #[cfg(all(feature = "cunny", feature = "lgpl"))]
+        Method::Cunny(model) => repeat_2x(p, width, height, |c, _| cunny::upscale_2x(c, model)),
+        #[cfg(all(feature = "ravu", feature = "lgpl"))]
+        Method::Ravu(model) => repeat_2x(p, width, height, |c, _| ravu::upscale_2x(c, model)),
+        #[cfg(all(feature = "xbrz", feature = "gpl"))]
+        Method::Xbrz => xbrz::upscale(p, width, height),
         #[allow(unreachable_patterns)]
         _ => resize(&p, width, height, Filter::Lanczos3),
     };

@@ -1,13 +1,30 @@
-[package]
-name = "image-upscale"
+[workspace]
+members = [".", "crates/image-upscale-lgpl", "crates/image-upscale-gpl"]
+default-members = ["."]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["niuhuan"]
-license = "MIT"
-description = "Pure-Rust CPU image upscalers for comics/manga: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN"
 repository = "https://github.com/niuhuan/image-upscale"
 homepage = "https://github.com/niuhuan/image-upscale"
+
+[workspace.dependencies]
+image-upscale-lgpl = { version = "0.1.0", path = "crates/image-upscale-lgpl" }
+image-upscale-gpl = { version = "0.1.0", path = "crates/image-upscale-gpl" }
+
+[package]
+name = "image-upscale"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license = "MIT"
+description = "Pure-Rust CPU image upscalers for comics/manga: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN; optional LGPL/GPL algorithms behind explicit features"
+repository.workspace = true
+homepage.workspace = true
 documentation = "https://docs.rs/image-upscale"
 readme = "README.md"
 keywords = ["upscale", "super-resolution", "anime4k", "fsr", "manga"]
@@ -26,10 +43,11 @@ include = [
 ]
 
 [package.metadata.docs.rs]
-all-features = true
+features = ["all", "rayon"]
 
 [features]
 default = ["all", "rayon"]
+# Every MIT-licensed algorithm. Never pulls in LGPL/GPL code.
 all = [
     "nearest", "bilinear", "bicubic", "lanczos", "area",
     "cas", "rcas", "fsr1", "nis",
@@ -49,8 +67,22 @@ acnet = []
 artcnn = []
 rayon = ["dep:rayon"]
 
+# Copyleft algorithms live in separately licensed crates. A single algorithm
+# feature only compiles together with its licence gate (`lgpl` or `gpl`);
+# the `*-full` features turn on the gate and every algorithm under it.
+lgpl = ["dep:image-upscale-lgpl"]
+gpl = ["dep:image-upscale-gpl"]
+cunny = []
+ravu = []
+xbrz = []
+lgpl-full = ["lgpl", "cunny", "ravu"]
+# A GPL distribution may also carry the LGPL algorithms.
+gpl-full = ["gpl", "xbrz", "lgpl-full"]
+
 [dependencies]
 rayon = { version = "1", optional = true }
+image-upscale-lgpl = { workspace = true, optional = true }
+image-upscale-gpl = { workspace = true, optional = true }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
