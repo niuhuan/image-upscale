@@ -155,9 +155,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-ndk --locked
       - name: cargo ndk build
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
+          # ANDROID_NDK_LATEST_HOME is a runner shell variable, not an Actions
+          # env-context value, so ${{ env.ANDROID_NDK_LATEST_HOME }} is empty.
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            export ANDROID_NDK_HOME="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}"
+          fi
+          test -n "$ANDROID_NDK_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 build --release --lib
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 build --release --lib --features gpl-full
 
