@@ -1,15 +1,51 @@
-//! Pure-Rust CPU image upscalers aimed at comics and manga.
+//! Pure-Rust image upscalers aimed at comics and manga, on the CPU and, with
+//! the `wgpu` feature, on the GPU.
 //!
 //! Every algorithm sits behind its own Cargo feature so mobile builds can drop
-//! the ones they do not need. No platform-specific code is used, so the crate
-//! builds unchanged for Android, iOS and macOS.
+//! the ones they do not need. The CPU path has no platform-specific code and
+//! builds unchanged for Android, iOS, macOS, Windows, Linux and WebAssembly.
 //!
 //! ```no_run
-//! use image_upscale::{Image, Method, upscale};
+//! use image_upscale::{Device, Image, Method, upscale};
 //! # let rgba = vec![255u8; 4 * 4 * 4];
 //! let src = Image::new(4, 4, rgba).unwrap();
-//! let out = upscale(&src, 8, 8, Method::Lanczos3).unwrap();
+//! let out = upscale(&Device::cpu(), &src, 8, 8, Method::Lanczos3).unwrap();
 //! assert_eq!((out.width(), out.height()), (8, 8));
+//! ```
+//!
+//! # Reusing settings
+//!
+//! [`Upscaler`] fixes the device and method once; the target size is passed
+//! per image because it usually changes with every page.
+//!
+//! ```no_run
+//! # use image_upscale::{Device, Image, Method, Upscaler};
+//! # let src = Image::new(4, 4, vec![255u8; 64]).unwrap();
+//! let up = Upscaler::new(Device::cpu(), Method::Lanczos3);
+//! let out = up.scale(&src, 8, 8).unwrap();
+//! ```
+//!
+//! # GPU
+//!
+//! With the `wgpu` feature, [`gpu_devices`] lists GPUs and
+//! [`Device::default_gpu`] opens the best one. Every method runs on the GPU
+//! (see [`Method::runs_on_gpu`]). GPU failures are returned as
+//! [`Error::Gpu`]; the library never silently falls back to the CPU, so the
+//! caller decides whether to retry:
+//!
+//! ```no_run
+//! # use image_upscale::{Device, Error, Image, Method, Upscaler};
+//! # let src = Image::new(4, 4, vec![255u8; 64]).unwrap();
+//! let device = Device::default_gpu().unwrap_or_else(|_| Device::cpu());
+//! let up = Upscaler::new(device, Method::Lanczos3);
+//! let out = match up.scale(&src, 8, 8) {
+//!     Err(Error::Gpu(e)) => {
+//!         eprintln!("GPU failed ({e}), using the CPU");
+//!         Upscaler::new(Device::cpu(), up.method()).scale(&src, 8, 8)
+//!     }
+//!     other => other,
+//! }
+//! .unwrap();
 //! ```
 
 // Shared helpers are partly unused when only a subset of algorithms is enabled.
@@ -24,6 +60,7 @@ compile_error!("feature `ravu` is LGPL-3.0 licensed: enable `lgpl` as well (or u
 #[cfg(all(feature = "xbrz", not(feature = "gpl")))]
 compile_error!("feature `xbrz` is GPL-3.0 licensed: enable `gpl` as well (or use `gpl-full`)");
 
+mod device;
 mod par;
 mod plane;
 mod resample;
@@ -41,6 +78,8 @@ mod cas;
 mod cunny;
 #[cfg(feature = "fsr1")]
 mod fsr1;
+#[cfg(feature = "wgpu")]
+mod gpu;
 #[cfg(any(
     feature = "acnet",
     feature = "artcnn",
@@ -62,6 +101,7 @@ mod xbrz;
 pub use anime4k::Anime4kModel;
 #[cfg(feature = "artcnn")]
 pub use artcnn::ArtCnnModel;
+pub use device::{Device, DeviceList, GpuDeviceInfo, GpuError, GpuKind, gpu_devices};
 #[cfg(all(feature = "cunny", feature = "lgpl"))]
 pub use image_upscale_lgpl::CunnyModel;
 #[cfg(all(feature = "ravu", feature = "lgpl"))]
@@ -69,7 +109,7 @@ pub use image_upscale_lgpl::RavuModel;
 
 use plane::{Plane, Rgba};
 #[allow(unused_imports)]
-use resample::{Filter, fit, resize};
+use resample::{Filter, fit_on, resize_on};
 
 /// Straight-alpha RGBA8 image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,10 +187,17 @@ impl Image {
     }
 }
 
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidSize,
-    InvalidBuffer { expected: usize, actual: usize },
+    InvalidBuffer {
+        expected: usize,
+        actual: usize,
+    },
+    /// GPU work failed and produced nothing. Retry with [`Device::cpu()`] if a
+    /// CPU result is acceptable.
+    Gpu(GpuError),
 }
 
 impl std::fmt::Display for Error {
@@ -160,11 +207,18 @@ impl std::fmt::Display for Error {
             Error::InvalidBuffer { expected, actual } => {
                 write!(f, "RGBA buffer has {actual} bytes, expected {expected}")
             }
+            Error::Gpu(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<GpuError> for Error {
+    fn from(e: GpuError) -> Self {
+        Error::Gpu(e)
+    }
+}
 
 /// Scaling algorithm. Variants exist only when their feature is enabled.
 ///
@@ -219,56 +273,119 @@ pub enum Method {
     Xbrz,
 }
 
+impl Method {
+    /// Whether this method has a GPU implementation in this build: `true` for
+    /// every method with the `wgpu` feature, `false` without it.
+    pub const fn runs_on_gpu(&self) -> bool {
+        cfg!(feature = "wgpu")
+    }
+}
+
+/// A device and method fixed once and reused for many images.
+///
+/// Cheap to clone (the device is reference counted). To switch devices at
+/// runtime, build a new `Upscaler`; e.g. keep one in an `RwLock`, clone it
+/// under the read lock and scale outside the lock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upscaler {
+    device: Device,
+    method: Method,
+}
+
+impl Upscaler {
+    pub fn new(device: Device, method: Method) -> Self {
+        Self { device, method }
+    }
+
+    /// Resizes `src` to exactly `width` x `height`. Same as [`upscale`].
+    pub fn scale(&self, src: &Image, width: usize, height: usize) -> Result<Image, Error> {
+        upscale(&self.device, src, width, height, self.method)
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn method(&self) -> Method {
+        self.method
+    }
+}
+
 #[allow(dead_code)]
 fn repeat_2x(
+    dev: &Device,
     mut cur: Plane<Rgba>,
     w: usize,
     h: usize,
-    step: impl Fn(&Plane<Rgba>, bool) -> Plane<Rgba>,
-) -> Plane<Rgba> {
+    step: impl Fn(&Plane<Rgba>, bool) -> Result<Plane<Rgba>, Error>,
+) -> Result<Plane<Rgba>, Error> {
     let mut first = true;
     while cur.w < w || cur.h < h {
-        cur = step(&cur, first);
+        cur = step(&cur, first)?;
         first = false;
     }
-    fit(cur, w, h)
+    fit_on(dev, cur, w, h)
 }
 
-/// Resizes `src` to exactly `width` x `height` with `method`.
-pub fn upscale(src: &Image, width: usize, height: usize, method: Method) -> Result<Image, Error> {
+/// Resizes `src` to exactly `width` x `height` with `method` on `device`.
+///
+/// On a GPU device any failure is returned as [`Error::Gpu`]; nothing is
+/// computed on the CPU instead.
+pub fn upscale(
+    device: &Device,
+    src: &Image,
+    width: usize,
+    height: usize,
+    method: Method,
+) -> Result<Image, Error> {
     if width == 0 || height == 0 {
         return Err(Error::InvalidSize);
     }
-    let p = src.to_plane();
+    if device.is_gpu() && !method.runs_on_gpu() {
+        return Err(Error::Gpu(GpuError::MethodUnsupported));
+    }
+    let out = run(device, src.to_plane(), width, height, method)?;
+    Ok(Image::from_plane(&out))
+}
+
+fn run(
+    dev: &Device,
+    p: Plane<Rgba>,
+    width: usize,
+    height: usize,
+    method: Method,
+) -> Result<Plane<Rgba>, Error> {
     let shrinking = width <= p.w && height <= p.h && (width, height) != (p.w, p.h);
-    let out = match method {
+    match method {
         #[cfg(feature = "nearest")]
-        Method::Nearest => resize(&p, width, height, Filter::Nearest),
+        Method::Nearest => resize_on(dev, &p, width, height, Filter::Nearest),
         #[cfg(feature = "bilinear")]
-        Method::Bilinear => resize(&p, width, height, Filter::Triangle),
+        Method::Bilinear => resize_on(dev, &p, width, height, Filter::Triangle),
         #[cfg(feature = "bicubic")]
-        Method::Bicubic => resize(&p, width, height, Filter::Bicubic),
+        Method::Bicubic => resize_on(dev, &p, width, height, Filter::Bicubic),
         #[cfg(feature = "lanczos")]
-        Method::Lanczos3 => resize(&p, width, height, Filter::Lanczos3),
+        Method::Lanczos3 => resize_on(dev, &p, width, height, Filter::Lanczos3),
         #[cfg(feature = "area")]
-        Method::Area => resize(&p, width, height, Filter::Area),
-        _ if shrinking => resize(&p, width, height, Filter::Area),
+        Method::Area => resize_on(dev, &p, width, height, Filter::Area),
+        _ if shrinking => resize_on(dev, &p, width, height, Filter::Area),
         #[cfg(feature = "cas")]
         Method::Cas { sharpness } => {
-            cas::cas(&resize(&p, width, height, Filter::Lanczos3), sharpness)
+            let up = resize_on(dev, &p, width, height, Filter::Lanczos3)?;
+            cas::run(dev, &up, sharpness)
         }
         #[cfg(feature = "rcas")]
         Method::Rcas { stops } => {
-            rcas::rcas(&resize(&p, width, height, Filter::Lanczos3), stops, false)
+            let up = resize_on(dev, &p, width, height, Filter::Lanczos3)?;
+            rcas::run(dev, &up, stops, false)
         }
         #[cfg(feature = "fsr1")]
         Method::Fsr1 { stops } => {
             let up = if width >= p.w && height >= p.h {
-                fsr1::easu(&p, width, height)
+                fsr1::run(dev, &p, width, height)?
             } else {
-                resize(&p, width, height, Filter::Lanczos3)
+                resize_on(dev, &p, width, height, Filter::Lanczos3)?
             };
-            rcas::rcas(&up, stops, false)
+            rcas::run(dev, &up, stops, false)
         }
         #[cfg(feature = "nis")]
         Method::Nis { sharpness } => {
@@ -276,26 +393,31 @@ pub fn upscale(src: &Image, width: usize, height: usize, method: Method) -> Resu
             while cur.w < width || cur.h < height {
                 let w = width.min(cur.w * 2).max(cur.w);
                 let h = height.min(cur.h * 2).max(cur.h);
-                cur = nis::nis(&cur, w, h, sharpness);
+                cur = nis::run(dev, &cur, w, h, sharpness)?;
             }
-            fit(cur, width, height)
+            fit_on(dev, cur, width, height)
         }
         #[cfg(feature = "anime4k")]
-        Method::Anime4k(model) => repeat_2x(p, width, height, |c, first| {
-            anime4k::upscale_2x(c, model, first)
+        Method::Anime4k(model) => repeat_2x(dev, p, width, height, |c, first| {
+            anime4k::upscale_2x(dev, c, model, first)
         }),
         #[cfg(feature = "acnet")]
-        Method::Acnet => repeat_2x(p, width, height, |c, _| acnet::upscale_2x(c)),
+        Method::Acnet => repeat_2x(dev, p, width, height, |c, _| acnet::upscale_2x(dev, c)),
         #[cfg(feature = "artcnn")]
-        Method::ArtCnn(model) => repeat_2x(p, width, height, |c, _| artcnn::upscale_2x(c, model)),
+        Method::ArtCnn(model) => repeat_2x(dev, p, width, height, |c, _| {
+            artcnn::upscale_2x(dev, c, model)
+        }),
         #[cfg(all(feature = "cunny", feature = "lgpl"))]
-        Method::Cunny(model) => repeat_2x(p, width, height, |c, _| cunny::upscale_2x(c, model)),
+        Method::Cunny(model) => repeat_2x(dev, p, width, height, |c, _| {
+            cunny::upscale_2x(dev, c, model)
+        }),
         #[cfg(all(feature = "ravu", feature = "lgpl"))]
-        Method::Ravu(model) => repeat_2x(p, width, height, |c, _| ravu::upscale_2x(c, model)),
+        Method::Ravu(model) => repeat_2x(dev, p, width, height, |c, _| {
+            ravu::upscale_2x(dev, c, model)
+        }),
         #[cfg(all(feature = "xbrz", feature = "gpl"))]
-        Method::Xbrz => xbrz::upscale(p, width, height),
+        Method::Xbrz => xbrz::upscale(dev, p, width, height),
         #[allow(unreachable_patterns)]
-        _ => resize(&p, width, height, Filter::Lanczos3),
-    };
-    Ok(Image::from_plane(&out))
+        _ => resize_on(dev, &p, width, height, Filter::Lanczos3),
+    }
 }

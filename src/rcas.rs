@@ -1,8 +1,23 @@
 //! AMD FidelityFX Super Resolution 1 RCAS (Robust Contrast Adaptive Sharpening), from `ffx_fsr1.h` (MIT).
 
 use crate::plane::{Plane, Rgba, saturate};
+use crate::{Device, Error};
 
 const FSR_RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
+
+pub(crate) fn run(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    stops: f32,
+    denoise: bool,
+) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    if let Some(g) = dev.gpu() {
+        return g.rcas(src, stops, denoise);
+    }
+    let _ = dev;
+    Ok(rcas(src, stops, denoise))
+}
 
 /// `stops`: 0 = maximum sharpness, each +1 halves it (FSR default 0.2).
 pub(crate) fn rcas(src: &Plane<Rgba>, stops: f32, denoise: bool) -> Plane<Rgba> {

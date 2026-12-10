@@ -7,6 +7,7 @@
 use std::sync::OnceLock;
 
 use crate::plane::{Plane, Rgba};
+use crate::{Device, Error};
 
 /// Which ArtCNN C-series weights to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,9 +147,56 @@ fn run_tile(net: &Net, y: Plane<f32>) -> Plane<f32> {
     out
 }
 
-pub(crate) fn upscale_2x(src: &Plane<Rgba>, model: ArtCnnModel) -> Plane<Rgba> {
-    let net = net(model);
+#[cfg(feature = "wgpu")]
+fn graph(model: ArtCnnModel) -> &'static crate::gpu::Graph {
+    use crate::gpu::{Graph, Post, ShuffleMode, Tap};
+    static C4F16: OnceLock<Graph> = OnceLock::new();
+    static C4F32: OnceLock<Graph> = OnceLock::new();
+    let cell = match model {
+        ArtCnnModel::C4F16 => &C4F16,
+        ArtCnnModel::C4F32 => &C4F32,
+    };
+    cell.get_or_init(|| {
+        let net = net(model);
+        let c = &net.convs;
+        let mut g = Graph::new(1);
+        let conv = |g: &mut Graph, conv: &Conv, src: usize, post: Post, add: Option<usize>| {
+            // `[o][i][ky][kx]` -> one tap per kernel offset with `[o][i]` weights.
+            let taps = (0..9)
+                .map(|k| {
+                    let w = (0..conv.cout * conv.cin)
+                        .map(|oi| conv.weights[oi * 9 + k])
+                        .collect();
+                    Tap::new(src, k as i32 % 3 - 1, k as i32 / 3 - 1, conv.cin, w)
+                })
+                .collect();
+            g.conv(conv.cout, conv.bias.clone(), taps, post, true, None, add)
+        };
+        let x0 = conv(&mut g, &c[0], 0, Post::None, None);
+        let mut x = conv(&mut g, &c[1], x0, Post::Relu, None);
+        for cv in &c[2..5] {
+            x = conv(&mut g, cv, x, Post::Relu, None);
+        }
+        let x = conv(&mut g, &c[5], x, Post::None, Some(x0));
+        let sub = conv(&mut g, &c[6], x, Post::None, None);
+        let (lo, hi) = net.clip;
+        let out = g.shuffle(sub, ShuffleMode::Clamp(lo, hi), 1);
+        g.finish(out)
+    })
+}
+
+pub(crate) fn upscale_2x(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    model: ArtCnnModel,
+) -> Result<Plane<Rgba>, Error> {
     crate::luma::upscale_2x(src, |y| {
-        crate::tile::run(y, 2, TILE, 8, |t| run_tile(net, t))
+        #[cfg(feature = "wgpu")]
+        if let Some(g) = dev.gpu() {
+            return g.run_luma(graph(model), 8, y);
+        }
+        let _ = dev;
+        let net = net(model);
+        Ok(crate::tile::run(y, 2, TILE, 8, |t| run_tile(net, t)))
     })
 }

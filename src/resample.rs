@@ -3,6 +3,7 @@
 //! them through [`crate::Method`].
 
 use crate::plane::{Plane, Rgba};
+use crate::{Device, Error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
@@ -54,13 +55,16 @@ impl Filter {
     }
 }
 
-struct Taps {
-    start: Vec<usize>,
-    len: usize,
-    weights: Vec<f32>,
+pub(crate) struct Taps {
+    /// First source index of each output's window.
+    pub start: Vec<usize>,
+    /// Window length shared by all outputs.
+    pub len: usize,
+    /// `[output][len]`.
+    pub weights: Vec<f32>,
 }
 
-fn taps(src: usize, dst: usize, filter: Filter) -> Taps {
+pub(crate) fn taps(src: usize, dst: usize, filter: Filter) -> Taps {
     let ratio = src as f32 / dst as f32;
     let mut start = Vec::with_capacity(dst);
     let mut rows: Vec<Vec<(usize, f32)>> = Vec::with_capacity(dst);
@@ -170,15 +174,35 @@ pub(crate) fn resize(src: &Plane<Rgba>, w: usize, h: usize, filter: Filter) -> P
     })
 }
 
+pub(crate) fn resize_on(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    w: usize,
+    h: usize,
+    filter: Filter,
+) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    if let Some(g) = dev.gpu() {
+        return g.resize(src, w, h, filter);
+    }
+    let _ = dev;
+    Ok(resize(src, w, h, filter))
+}
+
 /// Final fitting step used after fixed-ratio upscalers: area when shrinking, Lanczos3 when growing.
-pub(crate) fn fit(src: Plane<Rgba>, w: usize, h: usize) -> Plane<Rgba> {
+pub(crate) fn fit_on(
+    dev: &Device,
+    src: Plane<Rgba>,
+    w: usize,
+    h: usize,
+) -> Result<Plane<Rgba>, Error> {
     if src.w == w && src.h == h {
-        return src;
+        return Ok(src);
     }
     let filter = if w <= src.w && h <= src.h {
         Filter::Area
     } else {
         Filter::Lanczos3
     };
-    resize(&src, w, h, filter)
+    resize_on(dev, &src, w, h, filter)
 }

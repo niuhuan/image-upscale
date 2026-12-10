@@ -4,15 +4,15 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["niuhuan"]
 repository = "https://github.com/niuhuan/image-upscale"
 
 [workspace.dependencies]
-image-upscale-lgpl = { version = "0.1.0", path = "crates/image-upscale-lgpl" }
-image-upscale-gpl = { version = "0.1.0", path = "crates/image-upscale-gpl" }
+image-upscale-lgpl = { version = "0.2.0", path = "crates/image-upscale-lgpl" }
+image-upscale-gpl = { version = "0.2.0", path = "crates/image-upscale-gpl" }
 
 [package]
 name = "image-upscale"
@@ -21,7 +21,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license = "MIT"
-description = "Pure-Rust CPU image upscalers for comics/manga: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN; optional LGPL/GPL algorithms behind explicit features"
+description = "Pure-Rust image upscalers for comics/manga on the CPU or, with the wgpu feature, the GPU: classic kernels, CAS, FSR1, NIS, Anime4K, ACNet and ArtCNN; optional LGPL/GPL algorithms behind explicit features"
 repository.workspace = true
 documentation = "https://docs.rs/image-upscale"
 readme = "README.md"
@@ -41,7 +41,7 @@ include = [
 ]
 
 [package.metadata.docs.rs]
-features = ["all", "rayon"]
+features = ["all", "rayon", "wgpu"]
 
 [features]
 default = ["all", "rayon"]
@@ -64,6 +64,9 @@ anime4k = []
 acnet = []
 artcnn = []
 rayon = ["dep:rayon"]
+# GPU execution through wgpu (Metal, Vulkan, DX12, GLES 3.1). Off by default and
+# not part of `all`; it raises the MSRV to wgpu's (1.87).
+wgpu = ["dep:wgpu"]
 
 # Copyleft algorithms live in separately licensed crates. A single algorithm
 # feature only compiles together with its licence gate (`lgpl` or `gpl`);
@@ -79,6 +82,7 @@ gpl-full = ["gpl", "xbrz", "lgpl-full"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
+wgpu = { version = "31", optional = true }
 image-upscale-lgpl = { workspace = true, optional = true }
 image-upscale-gpl = { workspace = true, optional = true }
 
@@ -99,3 +103,7 @@ required-features = ["all"]
 [[test]]
 name = "smoke"
 required-features = ["all"]
+
+[[test]]
+name = "gpu"
+required-features = ["all", "wgpu"]

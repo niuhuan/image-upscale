@@ -4,9 +4,25 @@
 mod coef;
 
 use crate::plane::{Lerp, Plane, Rgba, luma709, saturate};
-use coef::{COEF_SCALE, COEF_USM};
+use crate::{Device, Error};
+pub(crate) use coef::{COEF_SCALE, COEF_USM};
 
 const PHASES: usize = 64;
+
+pub(crate) fn run(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    out_w: usize,
+    out_h: usize,
+    sharpness: f32,
+) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    if let Some(g) = dev.gpu() {
+        return g.nis(src, out_w, out_h, &Config::new(sharpness).to_array());
+    }
+    let _ = dev;
+    Ok(nis(src, out_w, out_h, sharpness))
+}
 
 struct Config {
     detect_ratio: f32,
@@ -49,6 +65,24 @@ impl Config {
             sharp_limit_min: limit_min,
             sharp_limit_scale: limit_max - limit_min,
         }
+    }
+
+    /// Field order shared with the GPU shader.
+    #[allow(dead_code)]
+    fn to_array(&self) -> [f32; 11] {
+        [
+            self.detect_ratio,
+            self.detect_thres,
+            self.min_contrast_ratio,
+            self.ratio_norm,
+            self.eps,
+            self.sharp_start_y,
+            self.sharp_scale_y,
+            self.sharp_strength_min,
+            self.sharp_strength_scale,
+            self.sharp_limit_min,
+            self.sharp_limit_scale,
+        ]
     }
 
     /// `GetEdgeMap` on the 3x3 window `p`.

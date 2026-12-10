@@ -1,6 +1,21 @@
 //! AMD FidelityFX Super Resolution 1 EASU (Edge Adaptive Spatial Upsampling), from `ffx_fsr1.h` (MIT).
 
 use crate::plane::{Plane, Rgba};
+use crate::{Device, Error};
+
+pub(crate) fn run(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    out_w: usize,
+    out_h: usize,
+) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    if let Some(g) = dev.gpu() {
+        return g.easu(src, out_w, out_h);
+    }
+    let _ = dev;
+    Ok(easu(src, out_w, out_h))
+}
 
 #[inline(always)]
 fn luma2(p: Rgba) -> f32 {

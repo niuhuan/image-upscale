@@ -1,6 +1,16 @@
 //! AMD FidelityFX Contrast Adaptive Sharpening, sharpen-only path of `ffx_cas.h` (MIT).
 
 use crate::plane::{Plane, Rgba, saturate};
+use crate::{Device, Error};
+
+pub(crate) fn run(dev: &Device, src: &Plane<Rgba>, sharpness: f32) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    if let Some(g) = dev.gpu() {
+        return g.cas(src, sharpness);
+    }
+    let _ = dev;
+    Ok(cas(src, sharpness))
+}
 
 /// `sharpness` in 0..=1, as in `CasSetup`.
 pub(crate) fn cas(src: &Plane<Rgba>, sharpness: f32) -> Plane<Rgba> {

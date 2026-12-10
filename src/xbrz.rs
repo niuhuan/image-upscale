@@ -1,5 +1,6 @@
 use crate::plane::{Plane, Rgba};
-use crate::resample::fit;
+use crate::resample::fit_on;
+use crate::{Device, Error};
 use image_upscale_gpl::{XbrzConfig, xbrz_argb};
 
 const TILE: usize = 128;
@@ -16,12 +17,22 @@ fn from_argb(p: u32) -> Rgba {
     [f(16), f(8), f(0), f(24)]
 }
 
-pub(crate) fn upscale(src: Plane<Rgba>, width: usize, height: usize) -> Plane<Rgba> {
+pub(crate) fn upscale(
+    dev: &Device,
+    src: Plane<Rgba>,
+    width: usize,
+    height: usize,
+) -> Result<Plane<Rgba>, Error> {
     let cfg = XbrzConfig::default();
     let mut cur = src;
     while cur.w < width || cur.h < height {
         let ratio = (width as f64 / cur.w as f64).max(height as f64 / cur.h as f64);
         let factor = (ratio.ceil() as usize).clamp(2, 6);
+        #[cfg(feature = "wgpu")]
+        if let Some(g) = dev.gpu() {
+            cur = g.xbrz(&cur, factor, &cfg)?;
+            continue;
+        }
         let argb = cur.map(to_argb);
         let big = crate::tile::run(&argb, factor, TILE, HALO, |t| Plane {
             w: t.w * factor,
@@ -30,5 +41,5 @@ pub(crate) fn upscale(src: Plane<Rgba>, width: usize, height: usize) -> Plane<Rg
         });
         cur = big.map(from_argb);
     }
-    fit(cur, width, height)
+    fit_on(dev, cur, width, height)
 }

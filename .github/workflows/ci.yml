@@ -30,6 +30,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --workspace --all-targets --features image-upscale/gpl-full -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features image-upscale/gpl-full,image-upscale/wgpu -- -D warnings
+      - run: cargo clippy --lib --no-default-features --features wgpu -- -D warnings
       - run: cargo clippy --lib --no-default-features --features all -- -D warnings
 
   test:
@@ -43,9 +45,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Software Vulkan (llvmpipe) so the GPU tests compare against the CPU
+      # without real hardware; elsewhere they skip when no adapter exists.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo test --release
       - run: cargo test --release --no-default-features --features all
       - run: cargo test --release --workspace --features image-upscale/gpl-full
+      - run: cargo test --release --workspace --features image-upscale/gpl-full,image-upscale/wgpu -- --nocapture
 
   features:
     name: feature ${{ matrix.feature }}
@@ -74,6 +81,19 @@ jobs:
           - gpl,xbrz
           - lgpl-full
           - gpl-full
+          - wgpu
+          - wgpu,nearest
+          - wgpu,cas
+          - wgpu,rcas
+          - wgpu,fsr1
+          - wgpu,nis
+          - wgpu,anime4k
+          - wgpu,acnet
+          - wgpu,artcnn
+          - wgpu,lgpl,cunny
+          - wgpu,lgpl,ravu
+          - wgpu,gpl,xbrz
+          - wgpu,all,gpl-full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +133,7 @@ jobs:
           deny '^image-upscale-l?gpl ' --no-default-features --features all
           deny '^image-upscale-gpl ' --no-default-features --features lgpl-full
 
+  # wgpu needs Rust 1.87, so the 1.85 MSRV covers everything except `wgpu`.
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -144,6 +165,7 @@ jobs:
           key: ${{ matrix.target }}
       - run: cargo build --release --lib --target ${{ matrix.target }}
       - run: cargo build --release --lib --target ${{ matrix.target }} --features gpl-full
+      - run: cargo check --lib --target ${{ matrix.target }} --features gpl-full,wgpu
 
   build-android:
     runs-on: ubuntu-latest
@@ -165,6 +187,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 build --release --lib
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 build --release --lib --features gpl-full
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 check --lib --features gpl-full,wgpu
 
   build-other:
     name: build ${{ matrix.target }}
@@ -172,11 +195,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, gpu: true }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, gpu: true }
           - { os: ubuntu-latest, target: wasm32-unknown-unknown, flags: "--no-default-features --features all,gpl-full" }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: windows-latest, target: aarch64-pc-windows-msvc }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, gpu: true }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc, gpu: true }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -187,6 +210,8 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --lib --target ${{ matrix.target }} ${{ matrix.flags }}
+      - if: matrix.gpu
+        run: cargo check --lib --target ${{ matrix.target }} --features gpl-full,wgpu
 
   package:
     runs-on: ubuntu-latest

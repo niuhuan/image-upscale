@@ -16,7 +16,9 @@
 //
 // Modifications from xBRZ 1.4 (HqMAME): translated from C++ to Rust; the
 // 64 MB YCbCr distance lookup table is replaced by direct computation; the
-// MAME linking exception is removed as permitted by its own terms.
+// per-scale blend functions are expressed as tables shared with a WGSL compute
+// port (`src/xbrz.wgsl`); the MAME linking exception is removed as permitted
+// by its own terms.
 
 //! GPL-3.0 upscalers used by the `gpl` features of `image-upscale`.
 //!
@@ -306,213 +308,100 @@ impl OutBlock<'_> {
     }
 }
 
-fn blend_line_shallow(s: usize, col: u32, out: &mut OutBlock) {
-    match s {
-        2 => {
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-        }
-        3 => {
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.set(s - 1, 2, col);
-        }
-        4 => {
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.grad(s - 2, 3, 3, 4, col);
-            out.set(s - 1, 2, col);
-            out.set(s - 1, 3, col);
-        }
-        5 => {
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 3, 4, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.grad(s - 2, 3, 3, 4, col);
-            out.set(s - 1, 2, col);
-            out.set(s - 1, 3, col);
-            out.set(s - 1, 4, col);
-            out.set(s - 2, 4, col);
-        }
-        _ => {
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 3, 4, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.grad(s - 2, 3, 3, 4, col);
-            out.grad(s - 3, 5, 3, 4, col);
-            out.set(s - 1, 2, col);
-            out.set(s - 1, 3, col);
-            out.set(s - 1, 4, col);
-            out.set(s - 1, 5, col);
-            out.set(s - 2, 4, col);
-            out.set(s - 2, 5, col);
+/// One write into the rotated output block: `[i, j, m, n]` blends `m / n` of
+/// the colour over the existing pixel, or overwrites it when `n == 0`.
+pub(crate) type Op = [u8; 4];
+
+pub(crate) const SHALLOW: usize = 0;
+pub(crate) const STEEP: usize = 1;
+pub(crate) const STEEP_AND_SHALLOW: usize = 2;
+pub(crate) const DIAGONAL: usize = 3;
+pub(crate) const CORNER: usize = 4;
+
+/// `BLEND_OPS[kind][scale - 2]`, from upstream `Scaler2x` .. `Scaler6x`.
+#[rustfmt::skip]
+pub(crate) static BLEND_OPS: [[&[Op]; 5]; 5] = [
+    // blendLineShallow
+    [
+        &[[1, 0, 1, 4], [1, 1, 3, 4]],
+        &[[2, 0, 1, 4], [1, 2, 1, 4], [2, 1, 3, 4], [2, 2, 0, 0]],
+        &[[3, 0, 1, 4], [2, 2, 1, 4], [3, 1, 3, 4], [2, 3, 3, 4], [3, 2, 0, 0], [3, 3, 0, 0]],
+        &[[4, 0, 1, 4], [3, 2, 1, 4], [2, 4, 1, 4], [4, 1, 3, 4], [3, 3, 3, 4],
+          [4, 2, 0, 0], [4, 3, 0, 0], [4, 4, 0, 0], [3, 4, 0, 0]],
+        &[[5, 0, 1, 4], [4, 2, 1, 4], [3, 4, 1, 4], [5, 1, 3, 4], [4, 3, 3, 4], [3, 5, 3, 4],
+          [5, 2, 0, 0], [5, 3, 0, 0], [5, 4, 0, 0], [5, 5, 0, 0], [4, 4, 0, 0], [4, 5, 0, 0]],
+    ],
+    // blendLineSteep
+    [
+        &[[0, 1, 1, 4], [1, 1, 3, 4]],
+        &[[0, 2, 1, 4], [2, 1, 1, 4], [1, 2, 3, 4], [2, 2, 0, 0]],
+        &[[0, 3, 1, 4], [2, 2, 1, 4], [1, 3, 3, 4], [3, 2, 3, 4], [2, 3, 0, 0], [3, 3, 0, 0]],
+        &[[0, 4, 1, 4], [2, 3, 1, 4], [4, 2, 1, 4], [1, 4, 3, 4], [3, 3, 3, 4],
+          [2, 4, 0, 0], [3, 4, 0, 0], [4, 4, 0, 0], [4, 3, 0, 0]],
+        &[[0, 5, 1, 4], [2, 4, 1, 4], [4, 3, 1, 4], [1, 5, 3, 4], [3, 4, 3, 4], [5, 3, 3, 4],
+          [2, 5, 0, 0], [3, 5, 0, 0], [4, 5, 0, 0], [5, 5, 0, 0], [4, 4, 0, 0], [5, 4, 0, 0]],
+    ],
+    // blendLineSteepAndShallow
+    [
+        &[[1, 0, 1, 4], [0, 1, 1, 4], [1, 1, 5, 6]],
+        &[[2, 0, 1, 4], [0, 2, 1, 4], [2, 1, 3, 4], [1, 2, 3, 4], [2, 2, 0, 0]],
+        &[[3, 1, 3, 4], [1, 3, 3, 4], [3, 0, 1, 4], [0, 3, 1, 4], [2, 2, 1, 3],
+          [3, 3, 0, 0], [3, 2, 0, 0], [2, 3, 0, 0]],
+        &[[0, 4, 1, 4], [2, 3, 1, 4], [1, 4, 3, 4], [4, 0, 1, 4], [3, 2, 1, 4], [4, 1, 3, 4],
+          [3, 3, 2, 3], [2, 4, 0, 0], [3, 4, 0, 0], [4, 4, 0, 0], [4, 2, 0, 0], [4, 3, 0, 0]],
+        &[[0, 5, 1, 4], [2, 4, 1, 4], [1, 5, 3, 4], [3, 4, 3, 4], [5, 0, 1, 4], [4, 2, 1, 4],
+          [5, 1, 3, 4], [4, 3, 3, 4], [2, 5, 0, 0], [3, 5, 0, 0], [4, 5, 0, 0], [5, 5, 0, 0],
+          [4, 4, 0, 0], [5, 4, 0, 0], [5, 2, 0, 0], [5, 3, 0, 0]],
+    ],
+    // blendLineDiagonal
+    [
+        &[[1, 1, 1, 2]],
+        &[[1, 2, 1, 8], [2, 1, 1, 8], [2, 2, 7, 8]],
+        &[[3, 2, 1, 2], [2, 3, 1, 2], [3, 3, 0, 0]],
+        &[[4, 2, 1, 8], [3, 3, 1, 8], [2, 4, 1, 8], [4, 3, 7, 8], [3, 4, 7, 8], [4, 4, 0, 0]],
+        &[[5, 3, 1, 2], [4, 4, 1, 2], [3, 5, 1, 2], [4, 5, 0, 0], [5, 5, 0, 0], [5, 4, 0, 0]],
+    ],
+    // blendCorner
+    [
+        &[[1, 1, 21, 100]],
+        &[[2, 2, 45, 100]],
+        &[[3, 3, 68, 100], [3, 2, 9, 100], [2, 3, 9, 100]],
+        &[[4, 4, 86, 100], [4, 3, 23, 100], [3, 4, 23, 100]],
+        &[[5, 5, 97, 100], [4, 5, 42, 100], [5, 4, 42, 100], [5, 3, 6, 100], [3, 5, 6, 100]],
+    ],
+];
+
+/// WGSL compute kernels equivalent to [`xbrz_argb`], entry points `prep` and
+/// `blend`; see the header of the returned source for the binding layout
+/// (image-upscale's band layout). The blend rules are generated from the same
+/// tables as the CPU path.
+pub fn xbrz_wgsl() -> String {
+    use std::fmt::Write;
+    let mut ops =
+        String::from("fn apply_ops(kind: u32, s: u32, col: u32) {\n    switch (kind * 8u + s) {\n");
+    for (kind, scales) in BLEND_OPS.iter().enumerate() {
+        for (i, list) in scales.iter().enumerate() {
+            let _ = writeln!(ops, "        case {}u: {{", kind * 8 + i + 2);
+            for &[i, j, m, n] in *list {
+                let _ = if n == 0 {
+                    writeln!(ops, "            put({i}u, {j}u, col);")
+                } else {
+                    writeln!(ops, "            grad({i}u, {j}u, {m}u, {n}u, col);")
+                };
+            }
+            ops.push_str("        }\n");
         }
     }
+    ops.push_str("        default: {}\n    }\n}\n");
+    include_str!("xbrz.wgsl").replace("//@BLEND_OPS@", &ops)
 }
 
-fn blend_line_steep(s: usize, col: u32, out: &mut OutBlock) {
-    match s {
-        2 => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-        }
-        3 => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.set(2, s - 1, col);
-        }
-        4 => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.grad(3, s - 2, 3, 4, col);
-            out.set(2, s - 1, col);
-            out.set(3, s - 1, col);
-        }
-        5 => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(4, s - 3, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.grad(3, s - 2, 3, 4, col);
-            out.set(2, s - 1, col);
-            out.set(3, s - 1, col);
-            out.set(4, s - 1, col);
-            out.set(4, s - 2, col);
-        }
-        _ => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(4, s - 3, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.grad(3, s - 2, 3, 4, col);
-            out.grad(5, s - 3, 3, 4, col);
-            out.set(2, s - 1, col);
-            out.set(3, s - 1, col);
-            out.set(4, s - 1, col);
-            out.set(5, s - 1, col);
-            out.set(4, s - 2, col);
-            out.set(5, s - 2, col);
-        }
-    }
-}
-
-fn blend_line_steep_and_shallow(s: usize, col: u32, out: &mut OutBlock) {
-    match s {
-        2 => {
-            out.grad(1, 0, 1, 4, col);
-            out.grad(0, 1, 1, 4, col);
-            out.grad(1, 1, 5, 6, col);
-        }
-        3 => {
-            out.grad(2, 0, 1, 4, col);
-            out.grad(0, 2, 1, 4, col);
-            out.grad(2, 1, 3, 4, col);
-            out.grad(1, 2, 3, 4, col);
-            out.set(2, 2, col);
-        }
-        4 => {
-            out.grad(3, 1, 3, 4, col);
-            out.grad(1, 3, 3, 4, col);
-            out.grad(3, 0, 1, 4, col);
-            out.grad(0, 3, 1, 4, col);
-            out.grad(2, 2, 1, 3, col);
-            out.set(3, 3, col);
-            out.set(3, 2, col);
-            out.set(2, 3, col);
-        }
-        5 => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.grad(3, 3, 2, 3, col);
-            out.set(2, s - 1, col);
-            out.set(3, s - 1, col);
-            out.set(4, s - 1, col);
-            out.set(s - 1, 2, col);
-            out.set(s - 1, 3, col);
-        }
-        _ => {
-            out.grad(0, s - 1, 1, 4, col);
-            out.grad(2, s - 2, 1, 4, col);
-            out.grad(1, s - 1, 3, 4, col);
-            out.grad(3, s - 2, 3, 4, col);
-            out.grad(s - 1, 0, 1, 4, col);
-            out.grad(s - 2, 2, 1, 4, col);
-            out.grad(s - 1, 1, 3, 4, col);
-            out.grad(s - 2, 3, 3, 4, col);
-            out.set(2, s - 1, col);
-            out.set(3, s - 1, col);
-            out.set(4, s - 1, col);
-            out.set(5, s - 1, col);
-            out.set(4, s - 2, col);
-            out.set(5, s - 2, col);
-            out.set(s - 1, 2, col);
-            out.set(s - 1, 3, col);
-        }
-    }
-}
-
-fn blend_line_diagonal(s: usize, col: u32, out: &mut OutBlock) {
-    match s {
-        2 => out.grad(1, 1, 1, 2, col),
-        3 => {
-            out.grad(1, 2, 1, 8, col);
-            out.grad(2, 1, 1, 8, col);
-            out.grad(2, 2, 7, 8, col);
-        }
-        4 => {
-            out.grad(s - 1, s / 2, 1, 2, col);
-            out.grad(s - 2, s / 2 + 1, 1, 2, col);
-            out.set(s - 1, s - 1, col);
-        }
-        5 => {
-            out.grad(s - 1, s / 2, 1, 8, col);
-            out.grad(s - 2, s / 2 + 1, 1, 8, col);
-            out.grad(s - 3, s / 2 + 2, 1, 8, col);
-            out.grad(4, 3, 7, 8, col);
-            out.grad(3, 4, 7, 8, col);
-            out.set(4, 4, col);
-        }
-        _ => {
-            out.grad(s - 1, s / 2, 1, 2, col);
-            out.grad(s - 2, s / 2 + 1, 1, 2, col);
-            out.grad(s - 3, s / 2 + 2, 1, 2, col);
-            out.set(s - 2, s - 1, col);
-            out.set(s - 1, s - 1, col);
-            out.set(s - 1, s - 2, col);
-        }
-    }
-}
-
-fn blend_corner(s: usize, col: u32, out: &mut OutBlock) {
-    match s {
-        2 => out.grad(1, 1, 21, 100, col),
-        3 => out.grad(2, 2, 45, 100, col),
-        4 => {
-            out.grad(3, 3, 68, 100, col);
-            out.grad(3, 2, 9, 100, col);
-            out.grad(2, 3, 9, 100, col);
-        }
-        5 => {
-            out.grad(4, 4, 86, 100, col);
-            out.grad(4, 3, 23, 100, col);
-            out.grad(3, 4, 23, 100, col);
-        }
-        _ => {
-            out.grad(5, 5, 97, 100, col);
-            out.grad(4, 5, 42, 100, col);
-            out.grad(5, 4, 42, 100, col);
-            out.grad(5, 3, 6, 100, col);
-            out.grad(3, 5, 6, 100, col);
+fn apply_ops(kind: usize, s: usize, col: u32, out: &mut OutBlock) {
+    for &[i, j, m, n] in BLEND_OPS[kind][s - 2] {
+        if n == 0 {
+            out.set(i as usize, j as usize, col);
+        } else {
+            out.grad(i as usize, j as usize, m as u32, n as u32, col);
         }
     }
 }
@@ -561,14 +450,15 @@ fn blend_pixel(s: usize, ker: &[u32; 9], out: &mut OutBlock, blend_info: u8, cfg
         let hc = dst(h, c);
         let shallow = cfg.steep_direction_threshold * fg <= hc && e != g && d != g;
         let steep = cfg.steep_direction_threshold * hc <= fg && e != c && b != c;
-        match (shallow, steep) {
-            (true, true) => blend_line_steep_and_shallow(s, px, out),
-            (true, false) => blend_line_shallow(s, px, out),
-            (false, true) => blend_line_steep(s, px, out),
-            (false, false) => blend_line_diagonal(s, px, out),
-        }
+        let kind = match (shallow, steep) {
+            (true, true) => STEEP_AND_SHALLOW,
+            (true, false) => SHALLOW,
+            (false, true) => STEEP,
+            (false, false) => DIAGONAL,
+        };
+        apply_ops(kind, s, px, out);
     } else {
-        blend_corner(s, px, out);
+        apply_ops(CORNER, s, px, out);
     }
 }
 

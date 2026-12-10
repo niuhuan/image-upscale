@@ -60,6 +60,8 @@ pub(crate) struct Program {
     /// Receptive-field radius, used as the tile halo.
     pub halo: usize,
     pub scale: usize,
+    #[cfg(feature = "wgpu")]
+    graph: std::sync::OnceLock<crate::gpu::Graph>,
 }
 
 struct Macro {
@@ -280,6 +282,70 @@ impl Program {
             textures: parser.names.len(),
             halo,
             scale,
+            #[cfg(feature = "wgpu")]
+            graph: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The same program as a GPU graph with 4-channel textures.
+    #[cfg(feature = "wgpu")]
+    pub fn graph(&self) -> &crate::gpu::Graph {
+        use crate::gpu::{Graph, GraphAct, Post, ShuffleMode, Tap};
+        self.graph.get_or_init(|| {
+            let mut g = Graph::new(4);
+            // Current GPU texture of each named texture; passes never write in place.
+            let mut cur: Vec<Option<usize>> = vec![None; self.textures];
+            cur[0] = Some(0);
+            let id = |cur: &[Option<usize>], t: usize| cur[t].expect("texture used before written");
+            for pass in &self.passes {
+                match pass {
+                    Pass::Conv(c) => {
+                        let taps = c
+                            .terms
+                            .iter()
+                            .map(|(inp, wt)| {
+                                let (cin, weights) = match wt {
+                                    // Column-major: out[o] += m[i * 4 + o] * in[i].
+                                    Weight::Mat(m) => {
+                                        (4, (0..16).map(|k| m[(k % 4) * 4 + k / 4]).collect())
+                                    }
+                                    Weight::Vec(v) => (1, v.to_vec()),
+                                };
+                                Tap {
+                                    src: id(&cur, inp.tex),
+                                    dx: inp.dx as i32,
+                                    dy: inp.dy as i32,
+                                    act: match inp.act {
+                                        Act::Identity => GraphAct::Identity,
+                                        Act::Relu => GraphAct::Relu,
+                                        Act::NegRelu => GraphAct::NegRelu,
+                                    },
+                                    cin,
+                                    weights,
+                                }
+                            })
+                            .collect();
+                        let post = c.prelu.map_or(Post::None, |a| Post::Prelu(a.to_vec()));
+                        let add_scalar = c.add_scalar.map(|t| id(&cur, t));
+                        let add_main = c.add_main.map(|t| id(&cur, t));
+                        let dst =
+                            g.conv(4, c.bias.to_vec(), taps, post, false, add_scalar, add_main);
+                        cur[c.save] = Some(dst);
+                    }
+                    Pass::DepthToSpace(d) => {
+                        let mode = if d.clamp_luma {
+                            ShuffleMode::Clamp(0.0, 1.0)
+                        } else if let Some(m) = d.add_main {
+                            ShuffleMode::AddBilinear(id(&cur, m))
+                        } else {
+                            ShuffleMode::Broadcast
+                        };
+                        let dst = g.shuffle(id(&cur, d.src), mode, 4);
+                        cur[d.save] = Some(dst);
+                    }
+                }
+            }
+            g.finish(id(&cur, 0))
         })
     }
 

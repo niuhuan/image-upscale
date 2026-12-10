@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use crate::mpvhook::Program;
 use crate::plane::{Plane, Rgba};
+use crate::{Device, Error};
 
 /// Which Anime4K shader chain to run for each 2x step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,17 +44,33 @@ fn restore_s() -> &'static Program {
     program(include_str!("../models/src/Anime4K_Restore_CNN_S.glsl"), &P)
 }
 
-fn apply(p: &Program, src: &Plane<Rgba>) -> Plane<Rgba> {
-    let out = crate::tile::run(src, p.scale, TILE, p.halo, |t| p.run(t));
-    out.map(|c| c.map(|v| v.clamp(0.0, 1.0)))
+fn apply(dev: &Device, p: &'static Program, src: &Plane<Rgba>) -> Result<Plane<Rgba>, Error> {
+    #[cfg(feature = "wgpu")]
+    let out = match dev.gpu() {
+        Some(g) => g.run_rgba(p.graph(), p.halo, src)?,
+        None => crate::tile::run(src, p.scale, TILE, p.halo, |t| p.run(t)),
+    };
+    #[cfg(not(feature = "wgpu"))]
+    let out = {
+        let _ = dev;
+        crate::tile::run(src, p.scale, TILE, p.halo, |t| p.run(t))
+    };
+    Ok(out.map(|c| c.map(|v| v.clamp(0.0, 1.0))))
 }
 
 /// One 2x step. `first` marks the first step of a chain (restore runs only once).
-pub(crate) fn upscale_2x(src: &Plane<Rgba>, model: Anime4kModel, first: bool) -> Plane<Rgba> {
+pub(crate) fn upscale_2x(
+    dev: &Device,
+    src: &Plane<Rgba>,
+    model: Anime4kModel,
+    first: bool,
+) -> Result<Plane<Rgba>, Error> {
     match model {
-        Anime4kModel::UpscaleS => apply(upscale_s(), src),
-        Anime4kModel::UpscaleM => apply(upscale_m(), src),
-        Anime4kModel::RestoreUpscaleS if first => apply(upscale_s(), &apply(restore_s(), src)),
-        Anime4kModel::RestoreUpscaleS => apply(upscale_s(), src),
+        Anime4kModel::UpscaleS => apply(dev, upscale_s(), src),
+        Anime4kModel::UpscaleM => apply(dev, upscale_m(), src),
+        Anime4kModel::RestoreUpscaleS if first => {
+            apply(dev, upscale_s(), &apply(dev, restore_s(), src)?)
+        }
+        Anime4kModel::RestoreUpscaleS => apply(dev, upscale_s(), src),
     }
 }

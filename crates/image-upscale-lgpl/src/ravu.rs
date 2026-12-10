@@ -74,6 +74,32 @@ fn parse(src: &str) -> Result<Lut, String> {
     Ok(Lut { weights, ar_taps })
 }
 
+/// WGSL compute kernel equivalent to [`ravu_luma_2x`], entry point `main`.
+///
+/// Uses image-upscale's band binding layout (declared in the source): luma in
+/// `src[i].x`, [`RavuWeights::lut`] in `aux`, `q0 = (anti_ringing,
+/// ar_taps_mask, _, _)`, one invocation per source pixel writing its 2x2 block.
+pub const RAVU_WGSL: &str = include_str!("ravu.wgsl");
+
+/// Data a GPU port of RAVU needs besides [`RAVU_WGSL`].
+#[derive(Clone, Copy, Debug)]
+pub struct RavuWeights {
+    /// `[288][13][4]` filter LUT, row = (angle * 4 + strength) * 3 + coherence.
+    pub lut: &'static [f32],
+    pub anti_ringing: bool,
+    /// Bit `k` set when tap `k < 12` takes part in anti-ringing.
+    pub ar_taps_mask: u32,
+}
+
+pub fn ravu_weights(model: RavuModel) -> RavuWeights {
+    let lut = lut(model);
+    RavuWeights {
+        lut: &lut.weights,
+        anti_ringing: model == RavuModel::LiteArR3,
+        ar_taps_mask: lut.ar_taps.iter().fold(0, |m, &k| m | 1 << k),
+    }
+}
+
 const W_CORNER: f32 = 0.101_868_06;
 const W_EDGE: f32 = 0.115_431_64;
 const W_CENTRE: f32 = 0.130_801_18;

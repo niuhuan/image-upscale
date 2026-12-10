@@ -17,18 +17,24 @@
 // <https://www.gnu.org/licenses/>.
 //
 // Modifications: the upstream mpv GLSL shaders (shipped unmodified under
-// `upstream/`) are parsed at runtime and evaluated on the CPU in f32.
+// `upstream/`) are parsed at runtime and evaluated on the CPU in f32; RAVU is
+// also ported to a WGSL compute kernel (`src/ravu.wgsl`).
 
 //! LGPL-3.0 upscalers used by the `lgpl` features of `image-upscale`.
 //!
 //! All functions work on a single-channel luma plane in `0.0..=1.0`, row-major,
 //! and return a plane of exactly twice the width and height.
+//!
+//! For GPU backends, [`cunny_layers`] exposes the CuNNy weights and
+//! [`RAVU_WGSL`] / [`ravu_weights`] provide a RAVU compute kernel.
 
 mod cunny;
 mod ravu;
 
-pub use cunny::{CUNNY_RADIUS, CunnyModel, cunny_luma_2x};
-pub use ravu::{RAVU_RADIUS, RavuModel, ravu_luma_2x};
+pub use cunny::{
+    CUNNY_RADIUS, CunnyActivation, CunnyLayer, CunnyModel, cunny_layers, cunny_luma_2x,
+};
+pub use ravu::{RAVU_RADIUS, RAVU_WGSL, RavuModel, RavuWeights, ravu_luma_2x, ravu_weights};
 
 /// Bilinear sample where integer coordinates hit texel centres, clamped to edge.
 #[inline(always)]

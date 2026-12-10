@@ -1,4 +1,4 @@
-use image_upscale::{Anime4kModel, ArtCnnModel, Image, Method, upscale};
+use image_upscale::{Anime4kModel, ArtCnnModel, Device, Image, Method, upscale};
 
 fn copyleft_methods() -> Vec<Method> {
     #[allow(unused_mut)]
@@ -61,7 +61,7 @@ fn every_method_hits_exact_size() {
     let src = pattern(37, 23);
     for m in all_methods() {
         for (w, h) in [(74, 46), (100, 61), (37, 23), (20, 12)] {
-            let out = upscale(&src, w, h, m).unwrap();
+            let out = upscale(&Device::cpu(), &src, w, h, m).unwrap();
             assert_eq!((out.width(), out.height()), (w, h), "{m:?}");
         }
     }
@@ -71,7 +71,7 @@ fn every_method_hits_exact_size() {
 fn flat_grey_stays_flat() {
     let src = Image::new(19, 300, [128u8, 128, 128, 255].repeat(19 * 300)).unwrap();
     for m in all_methods() {
-        let out = upscale(&src, 38, 600, m).unwrap();
+        let out = upscale(&Device::cpu(), &src, 38, 600, m).unwrap();
         for p in out.as_rgba().chunks_exact(4) {
             for c in 0..3 {
                 assert!((p[c] as i32 - 128).abs() <= 3, "{m:?} produced {p:?}");
@@ -94,8 +94,8 @@ fn tiling_has_no_seams() {
     ];
     methods.extend(copyleft_methods());
     for m in methods {
-        let a = upscale(&big, 800, 18, m).unwrap();
-        let b = upscale(&small, 240, 18, m).unwrap();
+        let a = upscale(&Device::cpu(), &big, 800, 18, m).unwrap();
+        let b = upscale(&Device::cpu(), &small, 240, 18, m).unwrap();
         // Columns well inside both images and away from the right border of `small` must agree.
         for y in 0..18 {
             for x in 0..200 {

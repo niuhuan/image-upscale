@@ -4,6 +4,8 @@ GPL-3.0-only upscalers for [`image-upscale`](https://crates.io/crates/image-upsc
 
 - **xBRZ** (2x–6x), a pure-Rust port of Zenju's xBRZ 1.4 (ARGB mode).
 
+The GPU version used by `image-upscale`'s `wgpu` feature is the WGSL shader returned by `xbrz_wgsl()` (from `src/xbrz.wgsl`), also GPL-3.0-only.
+
 This crate is split out of `image-upscale` (MIT) so that the copyleft obligation only applies when you opt in:
 
 ```toml

@@ -178,6 +178,47 @@ fn parse(src: &str) -> Result<Net, String> {
     }
 }
 
+/// Activation applied after a CuNNy layer's bias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CunnyActivation {
+    Identity,
+    Clamp01,
+    Relu,
+}
+
+/// One 3x3 convolution of a CuNNy network, for running it on another backend
+/// (e.g. a GPU). Padding is clamp-to-edge; after the last layer the 4 outputs
+/// are pixel-shuffled in the order (0,0), (1,0), (0,1), (1,1) and added to a
+/// bilinear 2x upsample of the input luma.
+#[derive(Clone, Copy, Debug)]
+pub struct CunnyLayer {
+    pub cin: usize,
+    pub cout: usize,
+    /// `[tap][cin][cout]`, tap = dy * 3 + dx, offsets `-1..=1`.
+    pub weights: &'static [f32],
+    pub bias: &'static [f32],
+    pub activation: CunnyActivation,
+}
+
+/// The layers of a bundled CuNNy model, first to last.
+pub fn cunny_layers(model: CunnyModel) -> Vec<CunnyLayer> {
+    net(model)
+        .layers
+        .iter()
+        .map(|l| CunnyLayer {
+            cin: l.cin,
+            cout: l.cout,
+            weights: &l.weights,
+            bias: &l.bias,
+            activation: match l.act {
+                Act::Identity => CunnyActivation::Identity,
+                Act::Clamp01 => CunnyActivation::Clamp01,
+                Act::Relu => CunnyActivation::Relu,
+            },
+        })
+        .collect()
+}
+
 /// One 3x3 conv with clamp-to-edge padding over an HWC feature map.
 fn conv(layer: &Layer, input: &[f32], w: usize, h: usize) -> Vec<f32> {
     let (cin, cout) = (layer.cin, layer.cout);
