@@ -1,8 +1,11 @@
 //! GPU checks. Comparisons against the CPU need an adapter (a software one
 //! such as llvmpipe is fine) and are skipped when none exists.
+//!
+//! Dx12 software adapters (WARP) are skipped: hardware Dx12 matches the CPU,
+//! but WARP returns a black image for xBRZ. Vulkan software adapters stay.
 
 use image_upscale::{
-    Anime4kModel, ArtCnnModel, Device, Error, Image, Method, gpu_devices, upscale,
+    Anime4kModel, ArtCnnModel, Device, Error, GpuKind, Image, Method, gpu_devices, upscale,
 };
 
 #[test]
@@ -68,14 +71,24 @@ fn any_gpu() -> Option<Device> {
     if let Some(e) = &list.probe_error {
         eprintln!("probe: {e}");
     }
-    list.gpus.iter().find_map(|g| match g.open() {
-        Ok(d) => {
-            eprintln!("using {} ({}, {:?})", g.name, g.backend, g.kind);
-            Some(d)
+    list.gpus.iter().find_map(|g| {
+        // WARP executes the xBRZ shader as a black image. Hardware Dx12 does not.
+        if g.kind == GpuKind::Software && g.backend == "Dx12" {
+            eprintln!(
+                "skipping {} ({}, {:?}): Dx12 software rasterizer",
+                g.name, g.backend, g.kind
+            );
+            return None;
         }
-        Err(e) => {
-            eprintln!("cannot open {}: {e}", g.name);
-            None
+        match g.open() {
+            Ok(d) => {
+                eprintln!("using {} ({}, {:?})", g.name, g.backend, g.kind);
+                Some(d)
+            }
+            Err(e) => {
+                eprintln!("cannot open {}: {e}", g.name);
+                None
+            }
         }
     })
 }

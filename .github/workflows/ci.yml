@@ -14,7 +14,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -23,7 +23,7 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -42,11 +42,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Software Vulkan (llvmpipe) so the GPU tests compare against the CPU
-      # without real hardware; elsewhere they skip when no adapter exists.
+      # Software Vulkan (lavapipe) so the GPU tests compare against the CPU
+      # without real hardware. Windows runners only have Dx12 WARP, which the
+      # test skips: it returns black for xBRZ, while hardware Dx12 matches.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo test --release
@@ -96,17 +97,21 @@ jobs:
           - wgpu,all,gpl-full
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+      - id: cache-key
+        run: echo "key=feature-${FEATURES//,/-}" >> "$GITHUB_OUTPUT"
+        env:
+          FEATURES: ${{ matrix.feature }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: feature-${{ matrix.feature }}
+          key: ${{ steps.cache-key.outputs.key }}
       - run: cargo check --lib --no-default-features --features "${{ matrix.feature }}"
 
   licence-gates:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Copyleft algorithms must not build without their licence gate
@@ -137,7 +142,7 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --lib
@@ -156,7 +161,7 @@ jobs:
           - x86_64-apple-ios
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -170,7 +175,7 @@ jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
@@ -202,7 +207,7 @@ jobs:
           - { os: windows-latest, target: aarch64-pc-windows-msvc, gpu: true }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -216,7 +221,7 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Packages all three crates; unpublished workspace dependencies resolve locally (cargo >= 1.90).
